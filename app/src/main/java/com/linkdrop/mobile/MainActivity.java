@@ -37,7 +37,9 @@ public class MainActivity extends Activity {
     private Spinner quality;
     private TextView status, details;
     private ProgressBar progress;
-    private Button download, cancel, open;
+    private Button download, cancel, open, updateEngine, cookieButton;
+    private Uri instagramCookies;
+    private static final int PICK_COOKIES=41;
     private volatile boolean busy=false, exporting=false;
     private volatile String processId;
     private Uri lastVideo;
@@ -49,7 +51,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(22),dp(28),dp(22),dp(28));
         scroll.addView(root); setContentView(scroll);
         root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(22),dp(28)+insets.getSystemWindowInsetTop(),dp(22),dp(28)+insets.getSystemWindowInsetBottom());return insets;});
-        root.addView(text("LINKDROP   /   MOBILE",12,BLUE,true));
+        root.addView(text("LINKDROP   /   MOBILE  0.2",12,BLUE,true));
         root.addView(text("Скачать видео",32,INK,true));
         root.addView(text("YouTube · Instagram · VK Видео\nRutube · Кинопоиск",15,MUTED,false));
         LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(16),dp(18),dp(16),dp(18)); panel.setBackground(bg(PANEL,18)); add(root,panel,22);
@@ -69,11 +71,57 @@ public class MainActivity extends Activity {
         options.addView(text("Прокси (необязательно). Без прокси используется обычное соединение.",14,MUTED,false));
         proxy=new EditText(this); proxy.setSingleLine(true); proxy.setTextColor(INK); proxy.setHintTextColor(MUTED); proxy.setHint("socks5://host:port"); proxy.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI); add(options,proxy,4);
         settings.setOnClickListener(v->options.setVisibility(options.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        updateEngine=button("Обновить yt-dlp",false); add(root,updateEngine,8); updateEngine.setOnClickListener(v->manualUpdate());
+        cookieButton=button("Instagram: выбрать cookies.txt",false); add(options,cookieButton,8);
+        cookieButton.setOnClickListener(v->{if(busy)return; Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_COOKIES);});
+        Button clearCookies=button("Удалить выбранную сессию",false);add(options,clearCookies,8);
+        clearCookies.setOnClickListener(v->{if(!busy){instagramCookies=null;cookieButton.setText("Instagram: выбрать cookies.txt");}});
+        add(options,text("Только собственная сессия Instagram в формате Netscape. Не отправляй cookies другим людям. Файл используется локально только при загрузке Instagram.",13,MUTED,false),6);
         add(root,text("Скачивай только видео, на сохранение которых у тебя есть право. DRM-контент не поддерживается. Во время загрузки не закрывай приложение.",13,MUTED,false),18);
         acceptShare(getIntent());
     }
     @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);acceptShare(i);}
     private void acceptShare(Intent i){if(Intent.ACTION_SEND.equals(i.getAction())){if(busy){Toast.makeText(this,"Сначала заверши текущую загрузку",Toast.LENGTH_SHORT).show();return;} String u=DownloadSpec.extract(i.getStringExtra(Intent.EXTRA_TEXT));if(u!=null)link.setText(u);else Toast.makeText(this,"Поддерживаемая ссылка не найдена",Toast.LENGTH_SHORT).show();}}
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==PICK_COOKIES && resultCode==RESULT_OK && data!=null && !busy){instagramCookies=data.getData();cookieButton.setText("Instagram: сессия выбрана");}
+    }
+    private void initEngine() throws Exception {
+        if(!initialized){YoutubeDL.getInstance().init(getApplicationContext());FFmpeg.getInstance().init(getApplicationContext());initialized=true;}
+    }
+    private String updateYtdlp() throws Exception {
+        initEngine();
+        YoutubeDL.getInstance().updateYoutubeDL(getApplicationContext(),YoutubeDL.UpdateChannel._STABLE);
+        getPreferences(MODE_PRIVATE).edit().putLong("engine_update",System.currentTimeMillis()).apply();
+        String ver=YoutubeDL.getInstance().version(getApplicationContext());
+        return ver==null?"актуальная версия":ver;
+    }
+    private void manualUpdate(){
+        if(busy)return;busy=true;download.setEnabled(false);updateEngine.setEnabled(false);cookieButton.setEnabled(false);
+        progress.setIndeterminate(true);status.setText("Обновление yt-dlp…");details.setText("Проверка официального релиза GitHub");
+        worker.execute(()->{
+            try{String version=updateYtdlp();runOnUiThread(()->{status.setText("Движок обновлён");details.setText("yt-dlp: "+version);});}
+            catch(Exception e){runOnUiThread(()->{status.setText("Не удалось обновить движок");details.setText("Проверь доступ к GitHub и повтори. "+redact(e.getMessage(),""));});}
+            finally{runOnUiThread(()->{busy=false;progress.setIndeterminate(false);download.setEnabled(true);updateEngine.setEnabled(true);cookieButton.setEnabled(true);});}
+        });
+    }
+    private File instagramCookieFile(Uri uri,File dir)throws IOException{
+        File dst=new File(dir,"instagram-cookies.txt");
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            if(in==null)throw new IOException("Не удалось открыть cookies.txt");
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buf=new byte[4096];int n;
+            while((n=in.read(buf))!=-1){if(bytes.size()+n>1024*1024)throw new IOException("Файл cookies слишком большой");bytes.write(buf,0,n);}
+            String raw=bytes.toString("UTF-8");
+            String[] lines=raw.split("\\r?\\n");
+            if(lines.length==0||!(lines[0].equals("# Netscape HTTP Cookie File")||lines[0].equals("# HTTP Cookie File")))throw new IOException("Требуется cookies.txt в формате Netscape");
+            int count=0;
+            try(Writer out=new OutputStreamWriter(new FileOutputStream(dst),java.nio.charset.StandardCharsets.UTF_8)){
+                out.write("# Netscape HTTP Cookie File\n");
+                for(String row:lines){String value=row.startsWith("#HttpOnly_")?row.substring(10):row;if(value.startsWith("#"))continue;String[] cols=value.split("\\t",-1);if(cols.length!=7)continue;String domain=cols[0].toLowerCase(java.util.Locale.ROOT);if(domain.equals("instagram.com")||domain.endsWith(".instagram.com")){out.write(row);out.write('\n');count++;}}
+            }
+            if(count==0)throw new IOException("В файле нет cookies Instagram");
+        }return dst;
+    }
     private void start(){
         if(busy)return;
         String url=DownloadSpec.extract(link.getText().toString());
@@ -83,16 +131,22 @@ public class MainActivity extends Activity {
     }
     private void runDownload(String url,String p,int height){
         busy=true; exporting=false; cancelled.set(false); processId=UUID.randomUUID().toString(); String id=processId;
-        download.setEnabled(false); cancel.setEnabled(true); progress.setProgress(0); progress.setIndeterminate(true); status.setText("Подготовка · "+DownloadSpec.platform(url)); details.setText("Инициализация движка…"); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        download.setEnabled(false); updateEngine.setEnabled(false); cookieButton.setEnabled(false); cancel.setEnabled(true); progress.setProgress(0); progress.setIndeterminate(true); status.setText("Подготовка · "+DownloadSpec.platform(url)); details.setText("Инициализация движка…"); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        final Uri cookieUri="Instagram".equals(DownloadSpec.platform(url))?instagramCookies:null;
         worker.execute(()->{
             File dir=new File(getCacheDir(),"download-"+id);
             try{
                 if(!dir.mkdirs())throw new IOException("Не удалось создать временную папку");
-                if(!initialized){YoutubeDL.getInstance().init(getApplicationContext()); FFmpeg.getInstance().init(getApplicationContext()); initialized=true;}
+                initEngine();
+                if(System.currentTimeMillis()-getPreferences(MODE_PRIVATE).getLong("engine_update",0)>86400000L){
+                    runOnUiThread(()->details.setText("Проверка обновления yt-dlp…"));
+                    try{updateYtdlp();}catch(Exception ignored){runOnUiThread(()->details.setText("Обновление не удалось, пробуем установленный движок"));}
+                }
                 if(cancelled.get())throw new InterruptedIOException("Отменено");
                 YoutubeDLRequest req=new YoutubeDLRequest(url);
                 req.addOption("--no-playlist"); req.addOption("--no-mtime"); req.addOption("--newline"); req.addOption("--retries","3"); req.addOption("--socket-timeout","30"); req.addOption("-f",DownloadSpec.format(height)); req.addOption("--merge-output-format","mp4"); req.addOption("-o",new File(dir,"%(title).100B [%(id)s].%(ext)s").getAbsolutePath());
                 if(!p.isEmpty())req.addOption("--proxy",p);
+                if(cookieUri!=null)req.addOption("--cookies",instagramCookieFile(cookieUri,dir).getAbsolutePath());
                 YoutubeDL.getInstance().execute(req,id,(pct,eta,line)->{
                     if(cancelled.get())return Unit.INSTANCE;
                     runOnUiThread(()->{if(!busy || cancelled.get() || exporting)return; if(pct!=null && pct>=0){progress.setIndeterminate(false);progress.setProgress(Math.max(0,Math.min(99,pct.intValue())));status.setText("Загрузка · "+Math.max(0,Math.min(99,pct.intValue()))+"%");} details.setText(redact(line,p));});return Unit.INSTANCE;
@@ -105,7 +159,7 @@ public class MainActivity extends Activity {
                 Uri saved=publish(files[0]); String name=files[0].getName();
                 runOnUiThread(()->{lastVideo=saved;open.setEnabled(true);progress.setIndeterminate(false);progress.setProgress(100);status.setText("Видео скачано");details.setText("Downloads/LinkDrop/"+name);});
             }catch(Exception e){String message=redact(e.getMessage()==null?e.toString():e.getMessage(),p);runOnUiThread(()->{progress.setIndeterminate(false);progress.setProgress(0);status.setText(cancelled.get()?"Загрузка отменена":"Не удалось скачать");details.setText(cancelled.get()?"Можно попробовать снова":message);});}
-            finally {deleteTree(dir);runOnUiThread(()->{busy=false;exporting=false;processId=null;download.setEnabled(true);cancel.setEnabled(false);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);});}
+            finally {deleteTree(dir);runOnUiThread(()->{busy=false;exporting=false;processId=null;download.setEnabled(true);updateEngine.setEnabled(true);cookieButton.setEnabled(true);cancel.setEnabled(false);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);});}
         });
     }
     private Uri publish(File f)throws IOException{
