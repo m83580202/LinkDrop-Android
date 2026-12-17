@@ -1,0 +1,52 @@
+name: Publish LinkDrop v0.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v02.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-linkdrop-v02
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: m83580202/LinkDrop-Android
+    steps:
+      - name: Download verified v0.2 build
+        uses: actions/download-artifact@v4
+        with:
+          name: LinkDrop-Android-APK
+          run-id: 50015688546
+          github-token: ${{ github.token }}
+          path: release
+      - name: Prepare release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s release/app-debug.apk
+          mv release/app-debug.apk release/LinkDrop-v0.2.apk
+          (cd release && zip -q LinkDrop-v0.2-Android.zip LinkDrop-v0.2.apk)
+          cat > notes.md <<'EOF'
+          ## LinkDrop Mobile v0.2
+          Android 10+. Тестовая сборка (debug).
+          - Автоматическое и ручное обновление yt-dlp.
+          - Поддержка локального файла cookies для Instagram.
+          - Сохранение MP4 и настройки HTTP/SOCKS-прокси.
+          - YouTube и Instagram могут требовать доступного сетевого подключения; работа без VPN не гарантируется.
+          
+          APK и ZIP содержат одну и ту же сборку из Actions #3.
+          Исходники: https://github.com/m83580202/LinkDrop-Android/tree/52f1dad84e447be81278f96e52fbbae4635dc49b
+          Зависимости: https://github.com/yausername/youtubedl-android/tree/0.18.1 ; https://github.com/yt-dlp/yt-dlp ; https://ffmpeg.org/download.html
+          Скачивайте только контент, на сохранение которого у вас есть право.
+          EOF
+      - name: Publish prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create v0.2 --target 52f1dad84e447be81278f96e52fbbae4635dc49b --title "LinkDrop Mobile v0.2" --prerelease --notes-file notes.md release/LinkDrop-v0.2.apk release/LinkDrop-v0.2-Android.zip
